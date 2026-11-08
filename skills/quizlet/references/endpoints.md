@@ -1,0 +1,9 @@
+# Quizlet endpoints and payloads
+
+Read this when extending the scripts or debugging a payload change. The CLI scripts already handle all of it.
+
+- **Set WebAPI (`Fetcher.get_studiable_items`), tried first:** `https://quizlet.com/webapi/3.4/studiable-item-documents?filters[studiableContainerId]=<id>&filters[studiableContainerType]=1&perPage=500&page=<n>`, passing `&pagingToken=<token>` from `paging.token` on later pages until `len(items) >= paging.total`. `paging.total` is kept as `Fetcher.last_total`. Sort items by `rank` (API order is not guaranteed). Each item's `cardSides` entries carry `label` (`"word"` or `"definition"`) and `media` (`type == 1` text with `plainText`, `languageCode`, `ttsUrl`, `ttsSlowUrl`; `type == 2` image).
+- **Set HTML (`cards_from_page`), fallback only:** 1 GET to `https://quizlet.com/<id>/x/`. Extracts `<script id="__NEXT_DATA__" type="application/json">`, parses `props.pageProps.dehydratedReduxStateKey` (JSON string or dict), and reads `studyModesCommon.studiableData.studiableItems`. Cloudflare refuses this page more often than the webapi, and it carries no total to check the card count against.
+- **Folder HTML (`folder_sets`):** 1 GET to the folder URL; set records live at `props.pageProps.models.set` in `__NEXT_DATA__`. `accessibleSets` sits beside it but is only populated for logged-in users.
+- **Class WebAPI (`class_set_ids` / `sets_by_id`):** pages `https://quizlet.com/webapi/3.4/class-sets?filters[classId]=<id>&perPage=100&page=<n>` for `models.classSet` join records (`setId` only), then resolves metadata one ID at a time via `https://quizlet.com/webapi/3.4/sets/<id>`. Bulk `filters[id]` / `filters[setId]` queries on `/sets` return HTTP 400.
+- **Error bodies:** Quizlet's own errors are JSON (`{"error": {"code": 404, "identifier": "item_not_found"}}`); Cloudflare's refusals are HTML pages. `Fetcher` uses that difference to set `FetchError.blocked`.
