@@ -636,7 +636,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--credits", action="store_true", help="Include producer, songwriter, and engineer credits.")
     p_tr.add_argument("--lyrics", action="store_true", help="Include lyrics (requires app or user credentials).")
     p_tr.add_argument("--radio", action="store_true", help="Include track radio recommendations.")
-    p_tr.add_argument("--similar", action="store_true", help="Include similar tracks.")
+    p_tr.add_argument("--similar", action="store_true", help="Include similar tracks (requires app or user credentials).")
     p_tr.add_argument("--limit", type=int, default=20, help="Max radio/similar tracks (default: 20).")
 
     p_ly = sub.add_parser("lyrics", parents=[common], help="Read plain or synced LRC lyrics for a track.")

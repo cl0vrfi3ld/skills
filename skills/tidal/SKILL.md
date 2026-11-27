@@ -79,15 +79,15 @@ TIDAL_CLIENT_SECRET="..."
 ### Obtaining TIDAL Developer credentials
 
 1. **App credentials (`TIDAL_CLIENT_ID` / `TIDAL_CLIENT_SECRET`):** sign in at `https://developer.tidal.com/dashboard` with any TIDAL account, create an app, and copy the Client ID and Client Secret into `.env`. Self-serve `THIRD_PARTY` apps activate immediately with no manual review.
-2. **User OAuth2 token (`TIDAL_ACCESS_TOKEN` / `TIDAL_REFRESH_TOKEN`, optional):** add a redirect URI (such as `http://localhost:8989/callback`) and the scopes you want (`user.read`, `collection.read`, `playlists.read`, `recommendations.read`, `search.read`, plus `playlists.write` and `collection.write` if managing playlists) in your app settings on `developer.tidal.com`. Run `tidal.py auth-url --redirect-uri http://localhost:8989/callback` (add `--write` for write scopes) to generate the PKCE `S256` login URL and `code_verifier`, approve in your browser, and exchange the callback `code` directly against `https://auth.tidal.com/v1/oauth2/token` in your own shell so tokens are pasted straight into `.env` and never appear in chat logs:
+2. **User OAuth2 token (`TIDAL_ACCESS_TOKEN` / `TIDAL_REFRESH_TOKEN`, optional):** add a redirect URI (such as `http://localhost:8989/callback`) and the scopes you want (`user.read`, `collection.read`, `playlists.read`, `recommendations.read`, `search.read`, plus `playlists.write` and `collection.write` if managing playlists) in your app settings on `developer.tidal.com`. Run `tidal.py auth-url --redirect-uri http://localhost:8989/callback` (add `--write` for write scopes) to generate the PKCE `S256` login URL and `code_verifier`. The user then approves in their browser and exchanges the callback `code` against `https://auth.tidal.com/v1/oauth2/token` themselves, in their own terminal, and pastes the tokens straight into `.env`. The agent never runs this exchange: its response contains the tokens, which would land in the chat transcript.
 
 ```bash
-bash -c 'curl -sS -X POST https://auth.tidal.com/v1/oauth2/token \
+curl -sS -X POST https://auth.tidal.com/v1/oauth2/token \
   -u "$TIDAL_CLIENT_ID:$TIDAL_CLIENT_SECRET" \
   -d "grant_type=authorization_code" \
   --data-urlencode "code=<CODE_FROM_CALLBACK_URL>" \
   --data-urlencode "redirect_uri=http://localhost:8989/callback" \
-  --data-urlencode "code_verifier=<VERIFIER_FROM_AUTH_URL>"'
+  --data-urlencode "code_verifier=<VERIFIER_FROM_AUTH_URL>"
 ```
 
 Never read `.env`, echo credential variables, or dump the process environment in `terminal` or `execute_code`. Use `tidal.py status` to check which variables are set.
@@ -122,7 +122,7 @@ tidal.py status [--ping]                                  # active auth tier & c
 tidal.py inspect <any-tidal-url|trn|uuid|@handle>         # auto-detect resource type and inspect it
 
 # Catalogue metadata, lyrics, credits & discovery (Tier 0 public, except lyrics/search/lookup/@handle)
-tidal.py track <url|id> [--credits] [--lyrics] [--radio] [--similar]
+tidal.py track <url|id> [--credits] [--lyrics] [--radio] [--similar]   # --lyrics and --similar need Tier 1+
 tidal.py lyrics <track-url|id> [--lrc]                    # plain text or timestamped [mm:ss.xx] LRC (Tier 1+)
 tidal.py credits <url|id> [--kind auto|track|album|video|artist] [--role producer] [--limit 50]
 tidal.py album <url|id> [--review] [--credits] [--similar] [--no-tracks]
@@ -177,7 +177,7 @@ Exit codes: `0` success, `1` network/API error or `404` not found, `2` missing c
 ## Procedure
 
 1. **Pick the subcommand from what the user gave you.** For an unfamiliar TIDAL link, run `inspect <url>`. For recent additions on a playlist, run `playlist <url|uuid> --sort added --reverse`. To trace a producer or engineer across artists, run `album <id> --credits` or `track <id> --credits` to get the contributor's numeric `id`, then `credits <contributor-id> --kind artist --role producer`. Done when the command exits `0`.
-2. **Redirect large payloads to a file.** Playlists with hundreds of items or full artist credit catalogues exceed comfortable inline output: pass `--json --limit 0` (or the target count), redirect `stdout` to a scratch JSON file, check the item count on `stderr`, and analyse the file with `execute_code` or `read_file`. Done when `stderr` confirms the expected total.
+2. **Redirect large payloads to a file.** Playlists with hundreds of items and full artist credit catalogues exceed comfortable inline output. For a playlist, pass `--json --limit 0` (every item, up to 10,000). Every other command needs `--limit` of at least 1: for an artist's credits, read `total_credits` from a first run and re-run with `--limit` set to it. Redirect `stdout` to a scratch JSON file, check the item count on `stderr`, and analyse the file with `execute_code` or `read_file`. Done when `stderr` confirms the expected total.
 3. **Inspect cover art with `vision_analyze` when visual details matter.** `cover_url`, `cover_origin_url`, `square_cover_url`, and `picture_url` point directly at `resources.tidal.com` and require no authentication headers.
 4. **Handle exit `2` (missing credentials) cleanly.** Run `tidal.py status` to confirm which tier is active. If the user asked for `search`, `lyrics`, `lookup`, or an `@handle` profile without app credentials, explain that setting `TIDAL_CLIENT_ID` and `TIDAL_CLIENT_SECRET` from `developer.tidal.com/dashboard` unlocks those endpoints, or ask the user for the direct `tidal.com` track/album/playlist/artist URL (which works at Tier 0).
 5. **Gate every write behind explicit user confirmation.** Before running `playlist-create`, `playlist-edit`, `playlist-add`, `playlist-remove`, `collection-add`, or `collection-remove`, state the exact target playlist or collection and the items that will be added, edited, or removed, and wait for a clear yes.

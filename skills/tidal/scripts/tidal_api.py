@@ -38,7 +38,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
@@ -644,7 +644,7 @@ def validate_tidal_url(url: str, label: str = "TIDAL API") -> urllib.parse.Split
 
 
 TransportFn = Callable[
-    [str, str, dict[str, str], bytes | None],
+    [str, str, dict[str, str], Optional[bytes]],
     tuple[int, dict[str, str], bytes],
 ]
 
@@ -1344,16 +1344,18 @@ class TidalClient:
         transport: TransportFn | None = None,
         use_env: bool = True,
     ) -> None:
-        env = os.environ if use_env else {}
-        self.client_id = (client_id if client_id is not None else env.get("TIDAL_CLIENT_ID", "")).strip()
-        self.client_secret = (client_secret if client_secret is not None else env.get("TIDAL_CLIENT_SECRET", "")).strip()
-        self.user_access_token = (access_token if access_token is not None else env.get("TIDAL_ACCESS_TOKEN", "")).strip()
-        self.user_refresh_token = (refresh_token if refresh_token is not None else env.get("TIDAL_REFRESH_TOKEN", "")).strip()
-        self.web_token = (web_token if web_token is not None else env.get("TIDAL_WEB_TOKEN", "")).strip() or DEFAULT_WEB_TOKEN
+        def _env(name: str) -> str:
+            return os.environ.get(name, "") if use_env else ""
+
+        self.client_id = (client_id if client_id is not None else _env("TIDAL_CLIENT_ID")).strip()
+        self.client_secret = (client_secret if client_secret is not None else _env("TIDAL_CLIENT_SECRET")).strip()
+        self.user_access_token = (access_token if access_token is not None else _env("TIDAL_ACCESS_TOKEN")).strip()
+        self.user_refresh_token = (refresh_token if refresh_token is not None else _env("TIDAL_REFRESH_TOKEN")).strip()
+        self.web_token = (web_token if web_token is not None else _env("TIDAL_WEB_TOKEN")).strip() or DEFAULT_WEB_TOKEN
 
         claims = decode_jwt_claims(self.user_access_token)
         jwt_cc = str(claims.get("cc") or "").strip().upper()
-        raw_cc = (country if country is not None else env.get("TIDAL_COUNTRY", "")).strip().upper()
+        raw_cc = (country if country is not None else _env("TIDAL_COUNTRY")).strip().upper()
         self.country = raw_cc or (jwt_cc if len(jwt_cc) == 2 else "US")
         self.locale = f"en_{self.country}"
 
@@ -1361,6 +1363,8 @@ class TidalClient:
         self.delay = max(0.0, float(delay))
         self.retries = max(0, int(retries))
         self._transport: TransportFn = transport or default_transport
+        # Indirected so the self-test can record retry backoff without waiting.
+        self._sleep: Callable[[float], None] = time.sleep
         self._last_request_at = 0.0
 
         self._app_token: str = ""
@@ -1436,7 +1440,7 @@ class TidalClient:
         if self.delay > 0 and self._last_request_at > 0:
             wait = self.delay - (time.monotonic() - self._last_request_at)
             if wait > 0:
-                time.sleep(wait)
+                self._sleep(wait)
 
         for attempt in range(self.retries + 1):
             self._last_request_at = time.monotonic()
@@ -1447,8 +1451,8 @@ class TidalClient:
                     backoff = min(float(int(retry_after)), 30.0)
                 else:
                     backoff = min((2**attempt) + random.random() * 0.5, 15.0)
-                if self.delay > 0:
-                    time.sleep(backoff)
+                # Back off even under `--delay 0`: that flag only disables pacing between requests.
+                self._sleep(backoff)
                 continue
             return status, resp_headers, raw
         raise TidalError(f"{label}: retries exhausted")  # pragma: no cover

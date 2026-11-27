@@ -7,7 +7,6 @@ and lists suitable for both `--json` output and human-readable CLI rendering.
 from __future__ import annotations
 
 import datetime as dt
-import uuid
 from typing import Any
 
 from tidal_api import (
@@ -46,6 +45,30 @@ from tidal_api import (
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+# Largest `limit` the public `v1/pages/data/*` module endpoints accept.
+PAGES_DATA_MAX_PAGE = 50
+
+
+def _added_sort_key(entry: dict[str, Any]) -> tuple[float, int]:
+    """Order playlist entries by the instant they were added, not by local wall-clock text.
+
+    `added_iso` carries a UTC offset, so comparing the parsed instants keeps the
+    repeated hour at a DST fall-back in true order. Entries with no usable
+    timestamp sort as the oldest.
+    """
+    raw = entry.get("added_iso")
+    stamp = float("-inf")
+    if raw:
+        try:
+            parsed = dt.datetime.fromisoformat(raw)
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=dt.timezone.utc)
+            stamp = parsed.timestamp()
+    return stamp, entry["position"]
 
 
 def _group_credits(flat_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -139,7 +162,8 @@ def _page_module_items(
     fetched, total_out = c.v1_paged(
         api_path,
         limit=limit,
-        page_size=min(100, max(25, limit)),
+        # `pages/data/*` rejects page sizes over 50 with HTTP 400.
+        page_size=min(PAGES_DATA_MAX_PAGE, max(25, limit)),
         extra_params={"locale": c.locale, "deviceType": "BROWSER"},
         label=f"page module {mod.get('title') or 'items'}",
     )
@@ -209,6 +233,12 @@ def cmd_track(
     limit: int = 20,
 ) -> dict[str, Any]:
     tid = expect_ref(ref, "track")
+    if with_similar and not (c.has_app_auth or c.has_user_auth):
+        raise ConfigError(
+            "TIDAL similar tracks require authentication (use --radio for public track radio). "
+            "Set TIDAL_CLIENT_ID and TIDAL_CLIENT_SECRET (from https://developer.tidal.com/dashboard), "
+            "or TIDAL_ACCESS_TOKEN, in $HERMES_HOME/.env and reload the skill."
+        )
     try:
         raw = c.v1_get(f"tracks/{tid}", label=f"track {tid}")
         track = slim_v1_track(raw, c.target_tz)
@@ -234,7 +264,7 @@ def cmd_track(
         track["credits"] = _fetch_track_credits_v1(c, tid)
     if with_lyrics:
         track["lyrics"] = _fetch_lyrics(c, tid)
-    if with_similar and (c.has_app_auth or c.has_user_auth):
+    if with_similar:
         pairs, doc = c.oa_paged_relationship(
             f"tracks/{tid}/relationships/similarTracks",
             params={
@@ -245,16 +275,7 @@ def cmd_track(
             label=f"track {tid} similar",
         )
         track["similar_tracks"] = [slim_oa_track(doc, obj, c.target_tz) for obj, _ in pairs]
-    elif with_similar or with_radio:
-        rows, _ = c.v1_paged(
-            f"tracks/{tid}/radio",
-            limit=limit,
-            page_size=min(100, max(10, limit)),
-            label=f"track {tid} radio",
-        )
-        key = "similar_tracks" if with_similar else "radio_tracks"
-        track[key] = [slim_v1_track(r, c.target_tz) for r in rows]
-    if with_radio and "radio_tracks" not in track:
+    if with_radio:
         rows, _ = c.v1_paged(
             f"tracks/{tid}/radio",
             limit=limit,
@@ -735,7 +756,7 @@ def cmd_playlist(
                 or q in ((e["item"].get("album") or {}).get("title") or "").lower()
             ]
         if sort_by == "added":
-            entries.sort(key=lambda e: (e.get("added_iso") or "", e["position"]), reverse=reverse)
+            entries.sort(key=_added_sort_key, reverse=reverse)
         elif reverse:
             entries.reverse()
         entries = entries[:effective_limit]
@@ -1579,7 +1600,7 @@ def cmd_playlist_add(
         data_items.append({
             "type": "videos" if parsed.kind == "video" else "tracks",
             "id": parsed.value,
-            "meta": {"addedAt": now_iso, "itemId": str(uuid.uuid4())},
+            "meta": {"addedAt": now_iso},
         })
 
     # OpenAPI v2 caps each add batch at 50 items.

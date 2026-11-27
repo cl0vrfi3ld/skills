@@ -115,7 +115,7 @@ def run_self_test() -> int:
 
     # 2. SSRF, scheme downgrade, and secret non-leakage checks
     for bad_url in (
-        "file:///etc/passwd?token=TOPSECRET",
+        "file:///nonexistent/secret.txt?token=TOPSECRET",
         "ftp://api.tidal.com/v1/tracks/1?token=TOPSECRET",
         "http://api.tidal.com/v1/tracks/1?token=TOPSECRET",
         "https://evil.example/v1/tracks/1?token=TOPSECRET",
@@ -127,7 +127,7 @@ def run_self_test() -> int:
             default_transport("GET", bad_url, {})
             raise AssertionError(f"default_transport accepted {bad_url!r}")
         except (ValueError, TidalError) as exc:
-            check("TOPSECRET" not in str(exc) and "passwd" not in str(exc), f"leaked URL secret: {exc}")
+            check("TOPSECRET" not in str(exc) and "secret.txt" not in str(exc), f"leaked URL secret: {exc}")
 
     check(validate_tidal_url("https://api.tidal.com/v1/tracks/1").hostname == "api.tidal.com", "valid tidal url")
 
@@ -324,6 +324,9 @@ def run_self_test() -> int:
                     }],
                 })
             if path == "/v1/pages/data/mod-credits":
+                # Mirrors TIDAL: `pages/data/*` rejects page sizes over 50.
+                if int((qs.get("limit") or ["0"])[0]) > 50:
+                    return 400, {"content-type": "application/json"}, b'{"status":400,"userMessage":"Too big page, max page size is [50]"}'
                 return ok({
                     "totalNumberOfItems": 2,
                     "items": [
@@ -494,6 +497,39 @@ def run_self_test() -> int:
 
     prod_cr = ops.cmd_credits(pub_client, "901", kind="artist", role_filter="producer", limit=10)
     check(len(prod_cr["items"]) == 1 and prod_cr["items"][0]["credited_roles"] == ["Producer"], "artist producer credits pagination + role filter")
+    # The default `--limit 50` with `--role` fetches up to 150 rows: pages must stay within the 50-row cap.
+    prod_cr_50 = ops.cmd_credits(pub_client, "901", kind="artist", role_filter="producer", limit=50)
+    check(len(prod_cr_50["items"]) == 1, "artist credits page size capped at 50")
+
+    # `--sort added` orders by instant: 01:10 EST (06:10Z) is newer than 01:30 EDT (05:30Z) at the fall-back.
+    dst_entries = [
+        {"position": 1, "added_iso": "2026-11-01T01:30:00-04:00"},
+        {"position": 2, "added_iso": "2026-11-01T01:10:00-05:00"},
+        {"position": 3, "added_iso": None},
+    ]
+    dst_sorted = sorted(dst_entries, key=ops._added_sort_key, reverse=True)
+    check([e["position"] for e in dst_sorted] == [2, 1, 3], "sort added across DST fall-back")
+
+    # `track --similar` needs credentials at Tier 0 instead of passing track radio off as similar tracks
+    try:
+        ops.cmd_track(pub_client, "101", with_similar=True)
+        raise AssertionError("Tier 0 track --similar should require credentials")
+    except ConfigError:
+        checks += 1
+
+    # 429 retries back off even when request pacing is off (`--delay 0`)
+    retry_calls: list[int] = []
+    retry_sleeps: list[float] = []
+
+    def flaky_transport(method: str, url: str, headers: dict[str, str], body: bytes | None) -> tuple[int, dict[str, str], bytes]:
+        retry_calls.append(1)
+        if len(retry_calls) == 1:
+            return 429, {"retry-after": "2"}, b""
+        return fake_transport(method, url, headers, body)
+
+    retry_client = TidalClient(target_tz=tz, delay=0, transport=flaky_transport, use_env=False)
+    retry_client._sleep = retry_sleeps.append
+    check(ops.cmd_track(retry_client, "101")["title"] == "Satellites" and retry_sleeps == [2.0], f"429 backoff under delay 0: {retry_sleeps!r}")
 
     pl = ops.cmd_playlist(pub_client, pl_uuid, sort_by="added", reverse=True, limit=1)
     check([e["item"]["title"] for e in pl["items"]] == ["TENSIONNN"], "playlist sort added reverse scans all items before limit")
@@ -551,6 +587,11 @@ def run_self_test() -> int:
     check(created_pl["title"] == "Night Drive", "playlist-create")
     added_res = ops.cmd_playlist_add(usr_client, pl_uuid, ["101", "https://tidal.com/browse/video/359878202"], on_duplicates="skip")
     check(added_res["added"] == 2, "playlist-add")
+    add_posts = [b for m, p, _, b in recorded_Write_calls if m == "POST" and p.endswith("/relationships/items")]
+    check(
+        len(add_posts) == 1 and all(set(item["meta"]) == {"addedAt"} for item in add_posts[0]["data"]),
+        "playlist-add sends only the spec's addedAt meta",
+    )
     rem_res = ops.cmd_playlist_remove(usr_client, pl_uuid, track_refs=["102"])
     check(rem_res["removed"] == 1, "playlist-remove by track ID resolving itemUuid")
 
