@@ -94,13 +94,13 @@ Never read `.env`, echo credential variables, or dump the process environment in
 
 ## How to Run
 
-Always load the skill with `skill_view(name="tidal")` first so Hermes injects any configured `TIDAL_*` variables into `terminal`. Run `scripts/tidal.py` via `terminal` (do not read the script source into context unless extending it):
+Run `scripts/tidal.py` via `terminal` (do not read the script source into context unless extending it):
 
 ```bash
 python3 ${HERMES_SKILL_DIR}/scripts/tidal.py status
 ```
 
-If `${HERMES_SKILL_DIR}` is not substituted (`skills.template_vars: false`), use `skill_dir` from the `skill_view` response. On Windows, invoke `python` or `py` instead of `python3`.
+If `${HERMES_SKILL_DIR}` is not substituted (`skills.template_vars: false`), use the skill directory Hermes reported when it loaded this skill. On Windows, invoke `python` or `py` instead of `python3`.
 
 ### Bundled Files
 
